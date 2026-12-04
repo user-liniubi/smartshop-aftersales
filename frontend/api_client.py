@@ -71,6 +71,9 @@ class ApiClient:
             timeout=120,
         )
 
+    def list_skills(self) -> list[dict[str, Any]]:
+        return self._request("GET", "/agent/skills")
+
     def request_handoff(self, session_id: int, reason: str) -> dict[str, Any]:
         return self._request(
             "POST",

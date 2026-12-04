@@ -32,7 +32,12 @@ class RetrievedChunk:
     page: int | None
     heading: str | None
     similarity: float
+    product_id: int | None = None
     category: str = "business_policy"
+    vector_similarity: float | None = None
+    lexical_score: float = 0.0
+    fusion_score: float = 0.0
+    rerank_score: float | None = None
 
 
 class ChromaVectorStore:
@@ -125,10 +130,38 @@ class ChromaVectorStore:
                     category=str(metadata.get("category", "business_policy")),
                     page=int(metadata["page"]) or None,
                     heading=str(metadata["heading"]) or None,
+                    product_id=int(metadata.get("product_id", 0)) or None,
                     similarity=1.0 - float(distance),
+                    vector_similarity=1.0 - float(distance),
                 )
             )
         return retrieved
+
+    def all_chunks(self) -> list[RetrievedChunk]:
+        """Load source documents for the in-process BM25 index."""
+
+        result = self._collection.get(include=["documents", "metadatas"])
+        documents = result.get("documents") or []
+        metadatas = result.get("metadatas") or []
+        ids = result.get("ids") or []
+        chunks: list[RetrievedChunk] = []
+        for vector_id, content, metadata in zip(ids, documents, metadatas, strict=True):
+            chunks.append(
+                RetrievedChunk(
+                    vector_id=vector_id,
+                    content=content or "",
+                    document_id=int(metadata["document_id"]),
+                    chunk_index=int(metadata["chunk_index"]),
+                    filename=str(metadata["filename"]),
+                    title=str(metadata["title"]),
+                    category=str(metadata.get("category", "business_policy")),
+                    page=int(metadata["page"]) or None,
+                    heading=str(metadata["heading"]) or None,
+                    product_id=int(metadata.get("product_id", 0)) or None,
+                    similarity=0.0,
+                )
+            )
+        return chunks
 
     def delete(self, vector_ids: list[str]) -> None:
         if vector_ids:

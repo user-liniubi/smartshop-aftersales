@@ -42,9 +42,19 @@ class Settings(BaseSettings):
     rag_chunk_overlap: int = Field(default=80, ge=0, le=500)
     rag_top_k: int = Field(default=4, ge=1, le=10)
     rag_min_similarity: float = Field(default=0.5, ge=-1, le=1)
+    rag_hybrid_enabled: bool = True
+    rag_bm25_candidates: int = Field(default=20, ge=1, le=100)
+    rag_rrf_k: int = Field(default=60, ge=1, le=200)
+    rag_reranker_enabled: bool = False
+    rag_reranker_model: str = "BAAI/bge-reranker-base"
     max_upload_bytes: int = Field(default=10 * 1024 * 1024, ge=1024)
     agent_max_tool_rounds: int = Field(default=2, ge=1, le=4)
     agent_total_timeout_seconds: int = Field(default=180, ge=5, le=300)
+    deepseek_max_retries: int = Field(default=1, ge=0, le=3)
+    deepseek_fallback_model: str | None = None
+    langfuse_public_key: str | None = None
+    langfuse_secret_key: str | None = None
+    langfuse_host: str = "https://cloud.langfuse.com"
 
     model_config = SettingsConfigDict(
         env_file=".env",
@@ -83,6 +93,19 @@ class Settings(BaseSettings):
         if not stripped_value or stripped_value == "replace_me":
             return None
         return stripped_value
+
+    @field_validator(
+        "deepseek_fallback_model",
+        "langfuse_public_key",
+        "langfuse_secret_key",
+        mode="before",
+    )
+    @classmethod
+    def normalize_optional_strings(cls, value: object) -> object:
+        if isinstance(value, str):
+            stripped_value = value.strip()
+            return stripped_value or None
+        return value
 
     @model_validator(mode="after")
     def validate_production_configuration(self) -> "Settings":

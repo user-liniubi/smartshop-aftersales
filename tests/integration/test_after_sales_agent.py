@@ -368,8 +368,8 @@ def test_product_query_and_logistics_query(seeded_client, test_database):
     assert "899.00" in product_response.assistant_message.content
     assert logistics_response.action == ConversationAction.ANSWER
     assert "SFA10087" in logistics_response.assistant_message.content
-    assert "search_products" in tool_names
-    assert "get_my_order" in tool_names
+    assert "product_lookup" in tool_names
+    assert "order_lookup" in tool_names
 
 
 def test_discount_query_returns_authorized_quote(seeded_client, test_database):

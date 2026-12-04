@@ -100,6 +100,43 @@ def test_deepseek_api_error_is_mapped(monkeypatch):
     assert error.value.code == "model_unavailable"
 
 
+def test_deepseek_client_uses_fallback_model_after_primary_failure(monkeypatch):
+    attempted_models: list[str] = []
+
+    class FallbackCompletions:
+        async def create(self, **kwargs):
+            attempted_models.append(kwargs["model"])
+            if kwargs["model"] == "primary-model":
+                raise OpenAIError("primary unavailable")
+            return SimpleNamespace(
+                choices=[SimpleNamespace(message=SimpleNamespace(content="fallback answer"))]
+            )
+
+    class FallbackAsyncOpenAI(FakeAsyncOpenAI):
+        def __init__(self, **kwargs) -> None:
+            super().__init__(**kwargs)
+            self.chat = SimpleNamespace(completions=FallbackCompletions())
+
+    monkeypatch.setattr(llm_module, "AsyncOpenAI", FallbackAsyncOpenAI)
+    settings = Settings(
+        _env_file=None,
+        deepseek_api_key="test-deepseek-key",
+        deepseek_model="primary-model",
+        deepseek_fallback_model="fallback-model",
+        deepseek_max_retries=0,
+    )
+
+    answer = asyncio.run(
+        DeepSeekClient(settings).generate_answer(
+            question="耳机保修多久？",
+            evidence="[1] 耳机提供十二个月质保。",
+        )
+    )
+
+    assert answer == "fallback answer"
+    assert attempted_models == ["primary-model", "fallback-model"]
+
+
 def test_deepseek_intent_request_uses_json_object_mode(monkeypatch):
     class IntentCompletions:
         def __init__(self) -> None:

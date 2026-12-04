@@ -3,7 +3,7 @@ import asyncio
 import pymupdf
 import pytest
 
-from backend.app.core.config import get_settings
+from backend.app.core.config import Settings, get_settings
 from backend.app.core.exceptions import AppError
 from backend.app.models import KnowledgeCategory
 from backend.app.rag.chunking import chunk_sections
@@ -32,6 +32,19 @@ class FakeVectorStore:
     ) -> list[RetrievedChunk]:
         self.last_categories = categories
         return self.chunks[:top_k]
+
+
+class HybridFakeVectorStore(FakeVectorStore):
+    def __init__(
+        self,
+        chunks: list[RetrievedChunk],
+        corpus: list[RetrievedChunk],
+    ) -> None:
+        super().__init__(chunks)
+        self.corpus = corpus
+
+    def all_chunks(self) -> list[RetrievedChunk]:
+        return self.corpus
 
 
 class FakeLLM:
@@ -225,3 +238,101 @@ def test_async_retrieve_accepts_single_category_alias():
 
     assert context.grounded is True
     assert vector_store.last_categories == ("product",)
+
+
+def test_hybrid_retrieval_recalls_lexical_candidate_without_vector_hit():
+    discount = RetrievedChunk(
+        vector_id="2:1",
+        content="耳机优惠政策需要经过商家授权，不能由客服直接修改。",
+        document_id=2,
+        chunk_index=1,
+        filename="discount_policy.md",
+        title="优惠政策",
+        page=None,
+        heading="授权范围",
+        similarity=0.0,
+        category="business_policy",
+    )
+    unrelated = RetrievedChunk(
+        vector_id="3:1",
+        content="显示器提供三年质保。",
+        document_id=3,
+        chunk_index=1,
+        filename="monitor_manual.md",
+        title="显示器说明",
+        page=None,
+        heading=None,
+        similarity=0.0,
+        category="product",
+        product_id=3,
+    )
+    vector_store = HybridFakeVectorStore(
+        chunks=[],
+        corpus=[discount, unrelated],
+    )
+    service = RAGService(
+        settings=Settings(
+            _env_file=None,
+            rag_hybrid_enabled=True,
+            rag_min_similarity=0.5,
+        ),
+        embedder=FakeEmbedder(),
+        vector_store=vector_store,
+        llm=FakeLLM(),
+    )
+
+    context = service.retrieve_sync(question="耳机有什么优惠政策", top_k=2)
+
+    assert context.grounded is True
+    assert context.citations[0].filename == "discount_policy.md"
+    assert context.chunks[0].fusion_score > 0
+
+
+def test_hybrid_retrieval_uses_injected_reranker():
+    warranty = RetrievedChunk(
+        vector_id="1:1",
+        content="耳机提供十二个月质保。",
+        document_id=1,
+        chunk_index=1,
+        filename="warranty_policy.md",
+        title="质保政策",
+        page=None,
+        heading=None,
+        similarity=0.9,
+    )
+    discount = RetrievedChunk(
+        vector_id="2:1",
+        content="耳机优惠受商家授权限制。",
+        document_id=2,
+        chunk_index=1,
+        filename="discount_policy.md",
+        title="优惠政策",
+        page=None,
+        heading=None,
+        similarity=0.85,
+    )
+
+    class PreferenceReranker:
+        def rank(self, query: str, documents: list[str]) -> list[float]:
+            assert query == "耳机优惠政策"
+            return [0.2 if "质保" in document else 0.95 for document in documents]
+
+    service = RAGService(
+        settings=Settings(
+            _env_file=None,
+            rag_hybrid_enabled=True,
+            rag_reranker_enabled=True,
+        ),
+        embedder=FakeEmbedder(),
+        vector_store=HybridFakeVectorStore(
+            chunks=[warranty, discount],
+            corpus=[warranty, discount],
+        ),
+        llm=FakeLLM(),
+        reranker=PreferenceReranker(),
+    )
+
+    context = service.retrieve_sync(question="耳机优惠政策", top_k=2)
+
+    assert context.citations[0].filename == "discount_policy.md"
+    assert context.chunks[0].rerank_score == 0.95

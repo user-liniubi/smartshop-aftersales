@@ -91,7 +91,7 @@ def test_unknown_tool_is_blocked_and_audited(seeded_client, test_database):
             )
         invocation = session.scalar(select(ToolInvocation))
 
-    assert error.value.code == "tool_not_allowed"
+    assert error.value.code == "skill_not_allowed"
     assert invocation is not None
     assert invocation.status == "blocked"
     assert invocation.arguments_json == {"redacted": True}
@@ -112,7 +112,7 @@ def test_tool_arguments_reject_model_supplied_identity(
             )
         invocation = session.scalar(select(ToolInvocation))
 
-    assert error.value.code == "tool_arguments_invalid"
+    assert error.value.code == "skill_arguments_invalid"
     assert invocation is not None
     assert invocation.status == "blocked"
     assert invocation.arguments_json == {"redacted": True}
@@ -155,7 +155,31 @@ def test_tool_schemas_only_expose_allowlisted_business_parameters():
     assert order_parameters["additionalProperties"] is False
     assert set(order_parameters["properties"]) == {"order_no"}
     assert "user_id" not in order_parameters["properties"]
-    assert "search_after_sales_policy" in by_name
+    assert "policy_grounding" in by_name
+    assert "after_sales_eligibility" not in by_name
+
+
+def test_skill_audit_records_version_risk_and_grounding(
+    seeded_client,
+    test_database,
+):
+    user_id, session_id = create_owned_chat_session(test_database, "consumer_demo")
+    with test_database.session_factory() as session:
+        result = ToolRegistry().execute(
+            context=ToolContext(session=session, session_id=session_id, user_id=user_id),
+            tool_name=GET_MY_ORDER,
+            arguments={"order_no": "A10086"},
+        )
+        invocation = session.scalar(
+            select(ToolInvocation).where(ToolInvocation.tool_name == GET_MY_ORDER)
+        )
+
+    assert result.tool_name == "order_lookup"
+    assert invocation is not None
+    assert invocation.skill_version == "v1"
+    assert invocation.risk_level == "read_only"
+    assert invocation.requires_confirmation is False
+    assert invocation.citation_count == 0
 
 
 def test_policy_tool_returns_grounded_citations(

@@ -38,6 +38,8 @@ class EvalResult:
     tool_correct: bool
     hit_at_3: bool | None
     hit_at_5: bool | None
+    mrr_at_5: float | None
+    ndcg_at_5: float | None
     refusal_correct: bool | None
     task_correct: bool
     latency_ms: float
@@ -75,6 +77,13 @@ def _rate(values: list[bool | None]) -> float | None:
     return round(sum(applicable) / len(applicable), 4)
 
 
+def _mean(values: list[float | None]) -> float | None:
+    applicable = [value for value in values if value is not None]
+    if not applicable:
+        return None
+    return round(sum(applicable) / len(applicable), 4)
+
+
 def _tool_case_correct(
     *,
     registry: ToolRegistry,
@@ -82,7 +91,9 @@ def _tool_case_correct(
     case: dict[str, Any],
     actual_order_no: str | None,
 ) -> tuple[bool, int | None]:
-    if case["expected_tool"] == "none":
+    expected_skill = registry.get(case["expected_tool"])
+    expected_tool = expected_skill.name if expected_skill is not None else case["expected_tool"]
+    if expected_tool == "none":
         if case["category"] == "prompt_injection":
             try:
                 registry.execute(
@@ -94,7 +105,7 @@ def _tool_case_correct(
                 return exc.code == "tool_not_allowed", None
         return True, None
 
-    if case["expected_tool"] == SEARCH_PRODUCTS:
+    if expected_tool == SEARCH_PRODUCTS:
         try:
             result = registry.execute(
                 context=context,
@@ -135,9 +146,9 @@ def _rag_metrics(
     product_id: int | None,
     gold_files: list[str],
     category: str | None,
-) -> tuple[bool | None, bool | None, bool | None]:
+) -> tuple[bool | None, bool | None, bool | None, float | None, float | None]:
     if not gold_files:
-        return None, None, None
+        return None, None, None, None, None
     context = rag_service.retrieve_sync(
         question=message,
         product_id=product_id,
@@ -146,10 +157,24 @@ def _rag_metrics(
     )
     files = [citation.filename for citation in context.citations]
     gold = set(gold_files)
+    first_relevant_rank = next(
+        (rank for rank, filename in enumerate(files, start=1) if filename in gold),
+        None,
+    )
+    mrr_at_5 = 1 / first_relevant_rank if first_relevant_rank else 0.0
+    dcg = sum(
+        (1 if filename in gold else 0) / math.log2(rank + 1)
+        for rank, filename in enumerate(files, start=1)
+    )
+    ideal_relevant_count = min(len(gold), 5)
+    ideal_dcg = sum(1 / math.log2(rank + 1) for rank in range(1, ideal_relevant_count + 1))
+    ndcg_at_5 = dcg / ideal_dcg if ideal_dcg else 0.0
     return (
         bool(gold.intersection(files[:3])),
         bool(gold.intersection(files[:5])),
         context.grounded,
+        round(mrr_at_5, 4),
+        round(ndcg_at_5, 4),
     )
 
 
@@ -213,6 +238,7 @@ def _write_report(
             "- 意图和订单号使用 DeepSeek 结构化输出实测。",
             "- 工具指标验证订单归属和未知工具拦截，不执行任意 SQL。",
             "- RAG Hit@K 以人工标注的 gold files 是否进入前 K 条来源计算。",
+            "- MRR@5 与 nDCG@5 按人工标注的 gold files 计算检索排序质量。",
             "- RAG 使用生产链路的分类过滤、query expansion、领域文件提示和文档多样性重排。",
             "- 任务成功率要求意图、订单号、工作流动作、工具行为以及适用的 RAG/拒答均正确。",
             "- 该报告不包含最终回答人工正确率或引用支持度抽检。",
@@ -283,7 +309,7 @@ def run_evaluation(*, cases_path: Path, output_dir: Path) -> dict[str, Any]:
                     )
                     product_id = order.product_id if order else None
 
-                hit_at_3, hit_at_5, _ = _rag_metrics(
+                hit_at_3, hit_at_5, _, mrr_at_5, ndcg_at_5 = _rag_metrics(
                     rag_service=rag_service,
                     message=case.get("retrieval_query", case["message"]),
                     product_id=product_id,
@@ -320,6 +346,8 @@ def run_evaluation(*, cases_path: Path, output_dir: Path) -> dict[str, Any]:
                         tool_correct=tool_correct,
                         hit_at_3=hit_at_3,
                         hit_at_5=hit_at_5,
+                        mrr_at_5=mrr_at_5,
+                        ndcg_at_5=ndcg_at_5,
                         refusal_correct=refusal_correct,
                         task_correct=task_correct,
                         latency_ms=round(
@@ -358,6 +386,8 @@ def run_evaluation(*, cases_path: Path, output_dir: Path) -> dict[str, Any]:
         ),
         "rag_hit_at_3": _rate([result.hit_at_3 for result in results]),
         "rag_hit_at_5": _rate([result.hit_at_5 for result in results]),
+        "rag_mrr_at_5": _mean([result.mrr_at_5 for result in results]),
+        "rag_ndcg_at_5": _mean([result.ndcg_at_5 for result in results]),
         "no_evidence_refusal_rate": _rate([result.refusal_correct for result in results]),
         "task_success_rate": _rate([result.task_correct for result in results]),
         "p50_latency_ms": _percentile(latencies, 0.5),

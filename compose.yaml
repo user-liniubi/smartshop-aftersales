@@ -48,6 +48,8 @@ services:
       DEEPSEEK_BASE_URL: ${DEEPSEEK_BASE_URL:-https://api.deepseek.com}
       DEEPSEEK_MODEL: ${DEEPSEEK_MODEL:-deepseek-chat}
       DEEPSEEK_TIMEOUT_SECONDS: "30"
+      DEEPSEEK_MAX_RETRIES: "1"
+      DEEPSEEK_FALLBACK_MODEL: ${DEEPSEEK_FALLBACK_MODEL:-}
       CHROMA_PATH: /app/data/chroma
       UPLOAD_DIR: /app/data/uploads
       KNOWLEDGE_DOCS_DIR: /app/data/docs
@@ -59,9 +61,17 @@ services:
       RAG_CHUNK_OVERLAP: "80"
       RAG_TOP_K: "4"
       RAG_MIN_SIMILARITY: "0.5"
+      RAG_HYBRID_ENABLED: "true"
+      RAG_BM25_CANDIDATES: "20"
+      RAG_RRF_K: "60"
+      RAG_RERANKER_ENABLED: ${RAG_RERANKER_ENABLED:-false}
+      RAG_RERANKER_MODEL: ${RAG_RERANKER_MODEL:-BAAI/bge-reranker-base}
       MAX_UPLOAD_BYTES: "10485760"
       AGENT_MAX_TOOL_ROUNDS: "2"
       AGENT_TOTAL_TIMEOUT_SECONDS: "180"
+      LANGFUSE_PUBLIC_KEY: ${LANGFUSE_PUBLIC_KEY:-}
+      LANGFUSE_SECRET_KEY: ${LANGFUSE_SECRET_KEY:-}
+      LANGFUSE_HOST: ${LANGFUSE_HOST:-https://cloud.langfuse.com}
     command:
       - sh
       - -c
@@ -179,9 +189,39 @@ services:
         condition: service_healthy
     restart: unless-stopped
 
+  prometheus:
+    image: prom/prometheus:v3.1.0
+    profiles: ["observability"]
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+    ports:
+      - "9090:9090"
+    volumes:
+      - ./deploy/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    depends_on:
+      backend:
+        condition: service_healthy
+    restart: unless-stopped
+
+  grafana:
+    image: grafana/grafana:11.5.2
+    profiles: ["observability"]
+    environment:
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-smartshop_demo}
+    ports:
+      - "3000:3000"
+    volumes:
+      - ./deploy/grafana/provisioning:/etc/grafana/provisioning:ro
+      - smartshop_grafana_data:/var/lib/grafana
+    depends_on:
+      - prometheus
+    restart: unless-stopped
+
 volumes:
   smartshop_mysql_data:
   smartshop_redis_data:
   smartshop_chroma_data:
   smartshop_upload_data:
   smartshop_huggingface_cache:
+  smartshop_grafana_data:

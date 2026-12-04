@@ -11,12 +11,15 @@ from sqlalchemy import (
     DateTime,
     ForeignKey,
     Index,
+    Integer,
+    LargeBinary,
     Numeric,
     String,
     Text,
     UniqueConstraint,
     func,
 )
+from sqlalchemy.dialects.mysql import LONGBLOB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from backend.app.db.base import Base
@@ -344,6 +347,11 @@ class ToolInvocation(Base):
         ForeignKey("chat_sessions.id", ondelete="CASCADE"),
     )
     tool_name: Mapped[str] = mapped_column(String(64))
+    skill_version: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    risk_level: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    requires_confirmation: Mapped[bool] = mapped_column(default=False)
+    grounded: Mapped[bool | None] = mapped_column(nullable=True)
+    citation_count: Mapped[int] = mapped_column(default=0)
     arguments_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
     result_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
     status: Mapped[str] = mapped_column(
@@ -358,6 +366,57 @@ class ToolInvocation(Base):
     )
 
     session: Mapped[ChatSession] = relationship(back_populates="tool_invocations")
+
+
+class GraphCheckpoint(Base):
+    __tablename__ = "graph_checkpoints"
+    __table_args__ = (Index("ix_graph_checkpoints_thread_created", "thread_id", "created_at"),)
+
+    thread_id: Mapped[str] = mapped_column(String(128), primary_key=True)
+    checkpoint_ns: Mapped[str] = mapped_column(String(128), primary_key=True)
+    checkpoint_id: Mapped[str] = mapped_column(String(128), primary_key=True)
+    parent_checkpoint_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    checkpoint_data: Mapped[bytes] = mapped_column(
+        LargeBinary().with_variant(LONGBLOB(), "mysql"),
+    )
+    checkpoint_data_type: Mapped[str] = mapped_column(String(64))
+    metadata_data: Mapped[bytes] = mapped_column(
+        LargeBinary().with_variant(LONGBLOB(), "mysql"),
+    )
+    metadata_data_type: Mapped[str] = mapped_column(String(64))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+    )
+
+
+class GraphCheckpointBlob(Base):
+    __tablename__ = "graph_checkpoint_blobs"
+
+    thread_id: Mapped[str] = mapped_column(String(128), primary_key=True)
+    checkpoint_ns: Mapped[str] = mapped_column(String(128), primary_key=True)
+    channel: Mapped[str] = mapped_column(String(128), primary_key=True)
+    version: Mapped[str] = mapped_column(String(128), primary_key=True)
+    type_name: Mapped[str] = mapped_column(String(64))
+    data: Mapped[bytes] = mapped_column(
+        LargeBinary().with_variant(LONGBLOB(), "mysql"),
+    )
+
+
+class GraphCheckpointWrite(Base):
+    __tablename__ = "graph_checkpoint_writes"
+
+    thread_id: Mapped[str] = mapped_column(String(128), primary_key=True)
+    checkpoint_ns: Mapped[str] = mapped_column(String(128), primary_key=True)
+    checkpoint_id: Mapped[str] = mapped_column(String(128), primary_key=True)
+    task_id: Mapped[str] = mapped_column(String(128), primary_key=True)
+    write_index: Mapped[int] = mapped_column(Integer, primary_key=True)
+    task_path: Mapped[str] = mapped_column(String(256), default="")
+    channel: Mapped[str] = mapped_column(String(128))
+    type_name: Mapped[str] = mapped_column(String(64))
+    data: Mapped[bytes] = mapped_column(
+        LargeBinary().with_variant(LONGBLOB(), "mysql"),
+    )
 
 
 class AfterSalesTicket(Base):

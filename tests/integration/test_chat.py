@@ -99,3 +99,21 @@ def test_chat_message_over_limit_is_rejected(seeded_client):
 
     assert response.status_code == 422
     assert response.json()["error"]["code"] == "validation_error"
+
+
+def test_chat_stream_returns_status_and_completed_events(seeded_client):
+    app.dependency_overrides[get_after_sales_agent_service] = lambda: FakeAgentService()
+    headers = _login_headers(seeded_client, "consumer_demo")
+    session_id = seeded_client.post("/chat/sessions", headers=headers).json()["id"]
+
+    response = seeded_client.post(
+        f"/chat/sessions/{session_id}/messages/stream",
+        headers=headers,
+        json={"content": "耳机保修多久？"},
+    )
+
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("text/event-stream")
+    assert "event: accepted" in response.text
+    assert "event: completed" in response.text
+    assert "warranty_policy.md" in response.text

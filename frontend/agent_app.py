@@ -69,6 +69,47 @@ def show_error(error: ApiError) -> None:
     st.error(error.message, title="操作失败")
 
 
+def render_skill_catalog_workspace() -> None:
+    try:
+        skills = client().list_skills()
+    except ApiError as error:
+        show_error(error)
+        return
+
+    left, right = st.columns([0.22, 0.78], gap="medium")
+    with left:
+        with st.container(key="agent-nav"):
+            st.markdown("### :material/extension: 技能目录")
+            st.caption("版本化能力、风险级别与模型可见性。")
+            if st.button(
+                "返回待接管",
+                icon=":material/arrow_back:",
+                width="stretch",
+                key="skills-back",
+            ):
+                st.session_state.agent_view = "待接管"
+                st.rerun()
+            st.caption(f"已注册 {len(skills)} 个 Skill")
+    with right:
+        st.markdown("### Agent Skill Registry")
+        st.caption("模型只能自动选择风险级别为 read_only 且对模型公开的能力。")
+        st.dataframe(
+            [
+                {
+                    "能力": skill["display_name"],
+                    "标识": skill["name"],
+                    "版本": skill["version"],
+                    "风险级别": skill["risk_level"],
+                    "模型可选": skill["exposed_to_model"],
+                    "适用场景": skill["when_to_use"],
+                }
+                for skill in skills
+            ],
+            width="stretch",
+            hide_index=True,
+        )
+
+
 def render_after_sales_ticket_workspace() -> None:
     try:
         tickets = client().list_pending_after_sales_tickets()
@@ -719,6 +760,9 @@ def render_live_workspace() -> None:
     if view == "退款执行":
         render_refund_execution_workspace()
         return
+    if view == "技能目录":
+        render_skill_catalog_workspace()
+        return
     if view == "业务配置":
         render_config_workspace()
         return
@@ -771,6 +815,14 @@ def render_live_workspace() -> None:
                 key="agent-nav-refunds",
             ):
                 st.session_state.agent_view = "退款执行"
+                st.rerun()
+            if st.button(
+                "技能目录",
+                icon=":material/extension:",
+                width="stretch",
+                key="agent-nav-skills",
+            ):
+                st.session_state.agent_view = "技能目录"
                 st.rerun()
             if st.button(
                 "业务配置",
@@ -923,6 +975,26 @@ def render_live_workspace() -> None:
                 st.space("medium")
                 render_session_meta(chat_session)
                 st.space("medium")
+                with st.expander("Skill 调用链", expanded=False):
+                    skill_rows = context.get("skills") or []
+                    if skill_rows:
+                        st.dataframe(
+                            [
+                                {
+                                    "Skill": skill["skill_name"],
+                                    "版本": skill["skill_version"] or "-",
+                                    "风险": skill["risk_level"] or "-",
+                                    "状态": skill["status"],
+                                    "引用": skill["citation_count"],
+                                    "耗时": f"{skill['latency_ms']} ms",
+                                }
+                                for skill in skill_rows
+                            ],
+                            width="stretch",
+                            hide_index=True,
+                        )
+                    else:
+                        st.caption("当前会话还没有 Skill 调用记录。")
                 st.markdown("#### 人工任务")
                 st.caption(f"任务状态：{handoff_status_label(context['handoff']['status'])}")
                 handoff_source = context["handoff"]["source"]

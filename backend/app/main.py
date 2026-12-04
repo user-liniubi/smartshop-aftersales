@@ -10,6 +10,7 @@ from backend.app.core.config import Settings, get_settings
 from backend.app.core.exceptions import register_exception_handlers
 from backend.app.core.logging import configure_logging
 from backend.app.core.middleware import RequestContextMiddleware
+from backend.app.services.observability import get_observability
 
 logger = logging.getLogger(__name__)
 
@@ -33,11 +34,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             await asyncio.to_thread(get_embedding_provider().warmup)
             logger.info("Embedding model warmup completed")
         yield
+        observability = get_observability()
+        observability.flush()
+        observability.shutdown()
         logger.info("Stopping %s", application_settings.app_name)
 
     application = FastAPI(
         title=application_settings.app_name,
-        version="0.20.0",
+        version="1.1.0",
         debug=application_settings.debug,
         lifespan=lifespan,
     )

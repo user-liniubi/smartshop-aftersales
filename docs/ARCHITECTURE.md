@@ -54,7 +54,8 @@ sequenceDiagram
     U->>API: 发送售后消息
     API->>API: 校验 Token 和会话归属
     API->>DB: 先保存用户消息
-    API->>A: 进入售后编排
+    API->>A: 进入 LangGraph 售后编排
+    A->>DB: 保存/恢复会话 Checkpoint
     A->>I: 提取意图与槽位
     I->>L: 结构化 JSON 请求
     L-->>I: intent + slots
@@ -68,9 +69,9 @@ sequenceDiagram
         A-->>U: select_order + 候选列表
     else 已确定订单
         A->>L: 请求工具选择
-        A->>T: 执行 get_my_order
+        A->>T: 执行 order_lookup Skill
         T->>DB: order_no + user_id 查询
-        A->>R: 检索商品售后政策
+        A->>R: BM25 + Chroma 混合检索售后政策
         R-->>A: evidence + citations
         A->>L: 订单事实 + 政策证据
         A->>A: 售后资格、期限和金额确定性校验

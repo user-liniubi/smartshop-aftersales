@@ -1,7 +1,5 @@
-import asyncio
 import logging
 import re
-import time
 from decimal import Decimal
 
 from pydantic import ValidationError
@@ -25,6 +23,7 @@ from backend.app.agent.tools import (
     ToolContext,
     ToolRegistry,
 )
+from backend.app.agent.workflow import AgentWorkflow
 from backend.app.core.config import Settings
 from backend.app.core.exceptions import AppError
 from backend.app.models import (
@@ -60,6 +59,7 @@ from backend.app.services.answers import AnswerService
 from backend.app.services.discounts import DiscountService
 from backend.app.services.handoffs import HandoffService
 from backend.app.services.llm import DeepSeekClient, json_dumps
+from backend.app.services.observability import AGENT_REQUESTS, observe_span
 from backend.app.services.order_context import OrderContextService
 from backend.app.services.rag import NO_EVIDENCE_ANSWER, RAGContext, RAGService
 from backend.app.services.refund_decisions import RefundDecisionService
@@ -115,172 +115,32 @@ class AfterSalesAgentService:
         user_id: int,
         content: str,
     ) -> ChatTurnResponse:
-        started_at = time.perf_counter()
-        chat_session = self._require_owned_session(
-            session_id=session_id,
-            user_id=user_id,
-        )
-        expected_control_version = chat_session.control_version
-        user_message = add_message(
-            self.session,
-            session_id=chat_session.id,
-            sender_type=SenderType.CONSUMER.value,
-            content=content,
-        )
-
-        if chat_session.status in {
-            SessionStatus.NEED_HUMAN.value,
-            SessionStatus.HUMAN_ACTIVE.value,
-            SessionStatus.CLOSED.value,
-        }:
-            return self._waiting_for_agent_response(
-                chat_session=chat_session,
-                user_message=user_message,
+        with observe_span(
+            name="agent.handle_message",
+            as_type="agent",
+            input={"content": content},
+            metadata={
+                "session_id": session_id,
+                "user_id": user_id,
+            },
+        ) as span:
+            response_payload = await AgentWorkflow(self).run(
+                session_id=session_id,
+                user_id=user_id,
+                content=content,
             )
-
-        existing_slots = dict(chat_session.slots_json or {})
-        intent_started_at = time.perf_counter()
-        try:
-            async with asyncio.timeout(self.settings.agent_total_timeout_seconds):
-                intent_result = await self.intent_service.extract(
-                    content=content,
-                    existing_slots=existing_slots,
-                )
-            logger.info(
-                "agent intent completed duration_ms=%.2f",
-                (time.perf_counter() - intent_started_at) * 1000,
+            response = ChatTurnResponse.model_validate(response_payload)
+            AGENT_REQUESTS.labels(
+                action=response.action.value,
+                workflow=response.workflow_state.value,
+            ).inc()
+            span.update(
+                output={
+                    "action": response.action.value,
+                    "workflow_state": response.workflow_state.value,
+                }
             )
-        except TimeoutError:
-            logger.warning("Intent request timeout session_id=%s", session_id)
-            return self._fail_to_handoff(
-                chat_session=chat_session,
-                user_message=user_message,
-                reason="意图识别超时，需要人工客服继续处理",
-                expected_control_version=expected_control_version,
-            )
-        except AppError as exc:
-            logger.warning(
-                "Intent dependency failure session_id=%s error=%s",
-                session_id,
-                exc.code,
-            )
-            return self._fail_to_handoff(
-                chat_session=chat_session,
-                user_message=user_message,
-                reason=f"意图识别失败（{exc.code}），需要人工客服继续处理",
-                expected_control_version=expected_control_version,
-            )
-        if not self._control_allowed(
-            chat_session,
-            expected_control_version=expected_control_version,
-        ):
-            return self._waiting_for_agent_response(
-                chat_session=chat_session,
-                user_message=user_message,
-            )
-        intent_result = self._preserve_active_task(intent_result)
-        order_resolution = self.order_context.resolve_for_turn(
-            chat_session=chat_session,
-            intent_result=intent_result,
-            content=content,
-        )
-        chat_session, decision = self.orchestrator.apply(
-            session=self.session,
-            session_id=session_id,
-            user_id=user_id,
-            result=intent_result,
-            order_selection_required=order_resolution.awaiting_selection,
-            order_selection_prompt=order_resolution.prompt,
-        )
-        logger.info(
-            "agent orchestration action=%s workflow=%s duration_ms=%.2f",
-            decision.action.value,
-            decision.workflow_state.value,
-            (time.perf_counter() - started_at) * 1000,
-        )
-
-        if decision.reply_text:
-            return self._save_turn(
-                chat_session=chat_session,
-                user_message=user_message,
-                answer=decision.reply_text,
-                action=(
-                    ConversationAction.SELECT_ORDER
-                    if decision.action.value == "select_order"
-                    else ConversationAction.ASK_MORE_INFO
-                ),
-                missing_slots=decision.missing_slots,
-                expected_control_version=expected_control_version,
-            )
-
-        if decision.action.value == "handoff":
-            return self._create_handoff_turn(
-                chat_session=chat_session,
-                user_message=user_message,
-                reason="用户主动申请人工客服",
-                source=HandoffSource.USER,
-                expected_control_version=expected_control_version,
-            )
-
-        try:
-            async with asyncio.timeout(self.settings.agent_total_timeout_seconds):
-                if decision.action.value == "product_query":
-                    return await self._handle_product_task(
-                        chat_session=chat_session,
-                        user_message=user_message,
-                        content=content,
-                        intent_result=intent_result,
-                        expected_control_version=expected_control_version,
-                    )
-                if decision.action.value == "after_sales_progress":
-                    return self._handle_after_sales_progress_task(
-                        chat_session=chat_session,
-                        user_message=user_message,
-                        expected_control_version=expected_control_version,
-                    )
-                if decision.action.value == "query_order":
-                    return await self._handle_order_task(
-                        chat_session=chat_session,
-                        user_message=user_message,
-                        content=content,
-                        intent_result=intent_result,
-                        expected_control_version=expected_control_version,
-                    )
-                return await self._handle_policy_task(
-                    chat_session=chat_session,
-                    user_message=user_message,
-                    content=content,
-                    intent_result=intent_result,
-                    expected_control_version=expected_control_version,
-                )
-        except TimeoutError:
-            logger.warning("Agent request timeout session_id=%s", session_id)
-            return self._fail_to_handoff(
-                chat_session=chat_session,
-                user_message=user_message,
-                reason="AI 服务超时，需要人工客服继续处理",
-                expected_control_version=expected_control_version,
-            )
-        except AppError as exc:
-            logger.warning(
-                "Agent dependency failure session_id=%s error=%s",
-                session_id,
-                exc.code,
-            )
-            return self._fail_to_handoff(
-                chat_session=chat_session,
-                user_message=user_message,
-                reason=f"AI 处理失败（{exc.code}），需要人工客服继续处理",
-                expected_control_version=expected_control_version,
-            )
-        except Exception:
-            logger.exception("Unexpected agent failure session_id=%s", session_id)
-            return self._fail_to_handoff(
-                chat_session=chat_session,
-                user_message=user_message,
-                reason="AI 处理出现异常，需要人工客服继续处理",
-                expected_control_version=expected_control_version,
-            )
+            return response
 
     async def _handle_product_task(
         self,
@@ -1044,7 +904,8 @@ class AfterSalesAgentService:
                 code="tool_call_invalid",
                 message="模型返回的工具参数不合法",
             ) from None
-        if plan.name != GET_MY_ORDER:
+        skill = self.tools.registry.get(plan.name)
+        if skill is None or skill.name != GET_MY_ORDER:
             raise AppError(
                 status_code=400,
                 code="tool_not_allowed",
@@ -1052,7 +913,7 @@ class AfterSalesAgentService:
             )
         arguments = GetMyOrderArguments.model_validate(plan.arguments)
         return ToolCallPlan(
-            name=plan.name,
+            name=skill.name,
             arguments=arguments.model_dump(mode="json"),
         )
 

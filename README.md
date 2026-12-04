@@ -8,18 +8,23 @@ SmartShop AI 覆盖商品参数、价格与库存咨询，本人订单与物流�
 
 > 当用户信息不完整、订单事实在数据库、政策依据在文档、业务动作还有权限和副作用时，如何让 LLM 可用，但不能越过流程、事实和最终责任边界。
 
-> 项目定位：证据约束 RAG + 统一受控业务工作流 + 有限 Tool Calling + 人在回路。LLM 负责语义理解与解释；商品价格库存、用户身份、订单物流、业务流程、售后资格、金额、事务和人工协同由确定性系统控制。项目不是完整商城，也不是自主多步 Agent。
+> 项目定位：LangGraph 受控工作流 + 版本化 Agent Skill + 混合证据检索 + 人在回路。LLM 负责语义理解与解释；商品价格库存、用户身份、订单物流、业务流程、售后资格、金额、事务和人工协同由确定性系统控制。项目不是完整商城，也不是自主多步 Agent。
 
 核心设计可以概括为“概率模型负责理解，确定性系统负责业务权威”：
 
 - 用户身份来自认证上下文，不接受模型或前端传入的 `user_id`；
 - 订单事实只来自 MySQL 的本人订单查询；
 - 售后政策通过 BGE + Chroma 检索，并保留来源引用和无依据拒答；
+- 政策检索采用 BM25 + Chroma 混合召回、RRF 融合和可选 BGE 精排；
 - 多轮流程由后端状态机控制；
+- 多轮流程同时由 LangGraph 编排并保存数据库 Checkpoint；
+- 订单、商品和政策能力通过版本化 Skill Registry 统一暴露和审计；
 - 期限、质保和金额由确定性规则与订单金额快照计算；
 - 建单、审批、人工接管和迟到 AI 回复由事务与控制权版本约束。
 
-当前已完成 FastAPI 后端、MySQL 数据层、DeepSeek 受控 Tool Calling、三分类 RAG、商品查询与授权优惠报价、多轮状态机、订单与物流查询、退/换/修/补偿工单、退款审批与模拟执行、人工接管、知识/商品/优惠/补偿配置工作台、请求级观测、Celery 异步索引和完整 Docker Compose。当前自动化测试为 154 项；P2 统一固定评测集实测为 18/18，RAG Hit@3/5 均为 1.0。阶段报告见 [P0_UPGRADE_REPORT.md](docs/P0_UPGRADE_REPORT.md)、[P1_REFUND_AUTHORIZATION_REPORT.md](docs/P1_REFUND_AUTHORIZATION_REPORT.md) 和 [P2_SYSTEM_COMPLETION_REPORT.md](docs/P2_SYSTEM_COMPLETION_REPORT.md)。
+当前已完成 FastAPI 后端、MySQL 数据层、LangGraph 受控工作流与数据库 Checkpoint、版本化 Agent Skill Registry、DeepSeek 受控 Tool Calling 与模型降级、BM25 + Chroma 混合检索、可选 BGE Reranker、三分类 RAG、商品查询与授权优惠报价、订单与物流查询、退/换/修/补偿工单、退款审批与模拟执行、人工接管、知识/商品/优惠/补偿配置工作台、SSE 流式状态、Langfuse/OpenTelemetry 追踪、Prometheus 指标、Celery 异步索引和完整 Docker Compose。当前自动化测试为 164 项；P2 统一固定评测集新增 MRR@5 与 nDCG@5 指标。阶段报告见 [P0_UPGRADE_REPORT.md](docs/P0_UPGRADE_REPORT.md)、[P1_REFUND_AUTHORIZATION_REPORT.md](docs/P1_REFUND_AUTHORIZATION_REPORT.md) 和 [P2_SYSTEM_COMPLETION_REPORT.md](docs/P2_SYSTEM_COMPLETION_REPORT.md)。
+
+Agent Skill、LangGraph、混合检索和执行审计的完整设计见 [11-Agent-Skill与混合检索架构.md](docs/final/11-Agent-Skill与混合检索架构.md)。
 
 架构、状态流转和人工接管的详细设计见 [ARCHITECTURE.md](docs/ARCHITECTURE.md)，技术亮点和面试源码证据见 [INTERVIEW_GUIDE.md](docs/INTERVIEW_GUIDE.md)。
 
@@ -121,9 +126,19 @@ Invoke-RestMethod http://127.0.0.1:8000/health
 | `EMBEDDING_MODEL` | `BAAI/bge-small-zh-v1.5` | 中文嵌入模型 |
 | `RAG_TOP_K` | `4` | 默认检索数量 |
 | `RAG_MIN_SIMILARITY` | `0.5` | 无依据拒答的相似度阈值 |
+| `RAG_HYBRID_ENABLED` | `true` | 是否启用 BM25 + 向量混合召回 |
+| `RAG_BM25_CANDIDATES` | `20` | BM25 候选数量 |
+| `RAG_RRF_K` | `60` | RRF 融合平滑参数 |
+| `RAG_RERANKER_ENABLED` | `false` | 是否启用 BGE 精排；首次启用会下载模型 |
+| `RAG_RERANKER_MODEL` | `BAAI/bge-reranker-base` | Cross-Encoder 精排模型 |
 | `EMBEDDING_WARMUP_ON_STARTUP` | `false` | 启动时预热 BGE；Docker Compose 中为 `true` |
 | `AGENT_MAX_TOOL_ROUNDS` | `2` | 售后工作流工具轮数配置；当前主链只执行有限工具调用 |
 | `AGENT_TOTAL_TIMEOUT_SECONDS` | `180` | 单次售后工作流处理总超时，覆盖 BGE 首次冷加载 |
+| `DEEPSEEK_MAX_RETRIES` | `1` | 单模型临时失败重试次数 |
+| `DEEPSEEK_FALLBACK_MODEL` | - | 主模型失败后的兼容模型名称 |
+| `LANGFUSE_PUBLIC_KEY` | - | 可选 Langfuse 公共密钥 |
+| `LANGFUSE_SECRET_KEY` | - | 可选 Langfuse 私密密钥 |
+| `LANGFUSE_HOST` | `https://cloud.langfuse.com` | Langfuse 服务地址 |
 
 Streamlit 前端默认连接 `http://127.0.0.1:8000`，可以通过启动前设置 `SMARTSHOP_API_URL` 覆盖。
 
@@ -213,7 +228,7 @@ Invoke-RestMethod -Uri "http://127.0.0.1:8000/products/compare?ids=1&ids=2" -Hea
 
 订单查询支持最近订单列表、内部订单 ID 和业务订单号，并且都会与认证用户 ID 联合过滤。其他消费者访问 `consumer_demo` 的订单时返回 `404 order_not_found`，不泄露订单是否存在。Token 具有签名和过期时间，用户被删除或角色变化后，旧 Token 也会失效。
 
-聊天主链已接入受控订单工具 `get_my_order`。模型只能选择白名单工具和业务参数，当前用户身份由服务端注入，调用参数、脱敏结果、状态和耗时写入 `tool_invocations`。订单不属于当前用户时统一返回“订单不存在”，不会泄露他人订单。
+聊天主链已接入受控订单 Skill `order_lookup`。模型只能选择白名单只读 Skill 和业务参数，当前用户身份由服务端注入，调用参数、脱敏结果、状态、Skill 版本和耗时写入 `tool_invocations`。订单不属于当前用户时统一返回“订单不存在”，不会泄露他人订单。
 
 意图与槽位使用 DeepSeek JSON 输出提取，并通过 Pydantic 校验；订单号同时使用确定性正则兜底。已有退货/换货任务在只补充订单号时不会被 `order_query` 覆盖，空值也不会清除已知槽位。
 
@@ -268,12 +283,54 @@ POST /api/v1/rag/ask
 
 响应包含 `answer`、`grounded`、`citations` 和 `model`。没有达到相似度阈值时直接拒答，不调用模型；有证据时 DeepSeek 只依据检索片段回答并标注来源。
 
+## Agent Skill 与 LangGraph
+
+Agent 能力不再直接散落为工具分支，而是通过 `SkillRegistry` 注册：
+
+| Skill | 风险级别 | 用途 |
+|---|---|---|
+| `order_lookup` | `read_only` | 查询当前消费者本人的订单和物流 |
+| `product_lookup` | `read_only` | 查询商品参数、价格与库存 |
+| `policy_grounding` | `read_only` | 检索政策证据与引用 |
+| `after_sales_eligibility` | `backend_only` | 确定性计算售后期限和金额 |
+
+只有 `read_only` Skill 会暴露给模型选择。后端仍校验用户、会话归属、角色、参数和风险级别；`after_sales_eligibility` 不能被模型直接调用。每次执行会记录 Skill 版本、风险、引用数量、确认要求和耗时。
+
+对话入口由 LangGraph `StateGraph` 组织为：
+
+```text
+prepare
+→ product / progress / order / policy
+→ answer / ticket / handoff
+```
+
+LangGraph Checkpoint 持久化在 `graph_checkpoints`、`graph_checkpoint_blobs` 和 `graph_checkpoint_writes`。现有 `workflow_state`、`control_version` 和数据库事务继续承担业务状态与并发权威，LangGraph 不替代权限和确定性规则。
+
+`POST /chat/sessions/{id}/messages/stream` 使用 SSE 返回 `accepted` 和 `completed` 事件。客服工作台提供“技能目录”页面和会话 Skill 调用链。
+
+## 可观测性与基准
+
+- Langfuse 可选接入模型、Skill 和 RAG Span；
+- OpenTelemetry 为 Python 链路提供标准 Span；
+- `/metrics` 暴露 Agent、Skill、RAG、模型调用次数与检索延迟；
+- 固定评测新增 RAG `MRR@5` 和 `nDCG@5`，用于观察排序质量；
+- `DEEPSEEK_FALLBACK_MODEL` 可在主模型失败后尝试兼容模型。
+
+启用本地 Prometheus/Grafana：
+
+```powershell
+docker compose --profile observability up -d prometheus grafana
+```
+
+Prometheus 地址为 <http://127.0.0.1:9090>，Grafana 地址为 <http://127.0.0.1:3000>。
+
 ## 会话接口
 
 | 方法 | 路径 | 用途 |
 |---|---|---|
 | POST | `/chat/sessions` | 创建当前用户的会话 |
 | POST | `/chat/sessions/{id}/messages` | 执行意图、工具、RAG 和规则编排 |
+| POST | `/chat/sessions/{id}/messages/stream` | 以 SSE 返回处理中状态和最终对话结果 |
 | POST | `/chat/sessions/{id}/order-selection` | 从当前用户候选订单中确认目标订单并继续处理 |
 | GET | `/chat/sessions/{id}/messages` | 读取本人会话历史 |
 | POST | `/chat/sessions/{id}/handoff` | 幂等申请人工客服 |
@@ -304,6 +361,8 @@ POST /api/v1/rag/ask
 | POST | `/agent/after-sales/tickets/{id}/refund-execution/retry` | 重试失败的模拟退款 |
 | PATCH | `/knowledge/documents/{id}` | 调整知识分类并重建向量 |
 | GET/PATCH | `/agent/catalog/products/{id}` | 查看和修改商品价格、库存与上下架 |
+| GET | `/agent/skills` | 客服查看版本化 Skill 目录、风险级别和模型可见性 |
+| GET | `/metrics` | Prometheus 文本指标 |
 
 工单与聊天会话一对一关联，同一用户的订单和申请类型还有活动工单幂等键，跨会话重复申请也会被拦截。消费者只能取消自己的 `pending_approval` 工单。审批使用条件更新，两个客服真正并发审批时只有一个成功。状态更新、事件记录和消费者可见系统消息在同一事务提交。审批通过只代表内部工单审核完成，不执行真实退款、换货或物流操作。
 
@@ -386,15 +445,18 @@ PyTorch 固定使用 CPU 源，避免在无 GPU 环境下载 CUDA 运行库。
 
 ```text
 backend/app/
-├── agent/           # 意图、工具白名单、售后编排
+├── agent/           # LangGraph、意图、Skill Registry、售后编排
+│   ├── skills/      # 版本化能力、风险级别与严格参数契约
+│   ├── workflow.py  # LangGraph StateGraph 运行时
+│   └── graph_checkpoint.py
 ├── api/             # HTTP 路由与依赖组装
 ├── core/            # 配置、请求 ID、日志与统一异常处理
 ├── db/              # SQLAlchemy Engine 与 Session
 ├── models/          # 用户、订单、会话和知识库模型
-├── rag/             # 文档解析、分块、BGE 和 Chroma
+├── rag/             # 文档解析、分块、BGE、BM25、Chroma 和精排
 ├── repositories/    # 数据访问
 ├── schemas/         # 接口请求与响应模型
-├── services/        # 业务服务
+├── services/        # 业务服务、模型网关和可观测性
 ├── workers/         # Celery 应用与异步索引任务
 └── main.py          # 应用工厂与 FastAPI 入口
 data/docs/           # 可提交的演示知识文件

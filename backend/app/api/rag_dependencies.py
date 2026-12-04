@@ -7,6 +7,7 @@ from sqlalchemy.orm import Session
 from backend.app.core.config import Settings, get_settings
 from backend.app.db.session import get_db
 from backend.app.rag.embeddings import BgeEmbeddingProvider
+from backend.app.rag.reranker import BgeRerankerProvider
 from backend.app.rag.vector_store import ChromaVectorStore
 from backend.app.services.knowledge import KnowledgeService
 from backend.app.services.llm import DeepSeekClient
@@ -33,17 +34,31 @@ def get_llm_client() -> DeepSeekClient:
     return DeepSeekClient(get_settings())
 
 
+@lru_cache
+def get_reranker() -> BgeRerankerProvider | None:
+    settings = get_settings()
+    if not settings.rag_reranker_enabled:
+        return None
+    return BgeRerankerProvider(
+        settings.rag_reranker_model,
+        device=settings.embedding_device,
+        local_files_only=settings.embedding_local_files_only,
+    )
+
+
 def get_rag_service(
     settings: Annotated[Settings, Depends(get_settings)],
     embedder: Annotated[BgeEmbeddingProvider, Depends(get_embedding_provider)],
     vector_store: Annotated[ChromaVectorStore, Depends(get_vector_store)],
     llm: Annotated[DeepSeekClient, Depends(get_llm_client)],
+    reranker: Annotated[BgeRerankerProvider | None, Depends(get_reranker)],
 ) -> RAGService:
     return RAGService(
         settings=settings,
         embedder=embedder,
         vector_store=vector_store,
         llm=llm,
+        reranker=reranker,
     )
 
 

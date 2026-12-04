@@ -7,7 +7,8 @@ from backend.app.api.dependencies import AgentUser
 from backend.app.db.session import get_db
 from backend.app.repositories.chat import list_messages
 from backend.app.repositories.orders import get_order_owned_by_user_and_no
-from backend.app.schemas.agent import AgentSessionContextResponse
+from backend.app.repositories.tool_invocations import list_skill_invocations
+from backend.app.schemas.agent import AgentSessionContextResponse, SkillInvocationResponse
 from backend.app.schemas.chat import ChatMessageResponse, ChatSessionResponse
 from backend.app.schemas.handoff import AgentReplyRequest, HandoffResponse
 from backend.app.schemas.order import OrderResponse
@@ -85,6 +86,13 @@ def get_agent_session(
         ],
         handoff=HandoffResponse.model_validate(handoff),
         order=OrderResponse.model_validate(order) if order else None,
+        skills=[
+            SkillInvocationResponse.model_validate(invocation)
+            for invocation in list_skill_invocations(
+                session,
+                session_id=session_id,
+            )
+        ],
     )
 
 

@@ -1,6 +1,8 @@
+import json
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Path
+from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 
 from backend.app.agent.service import AfterSalesAgentService
@@ -139,3 +141,52 @@ async def send_message(
         user_id=current_user.id,
         content=request.content,
     )
+
+
+@router.post("/sessions/{session_id}/messages/stream")
+async def send_message_stream(
+    session_id: Annotated[int, Path(gt=0)],
+    request: ChatMessageRequest,
+    current_user: CurrentUser,
+    agent_service: Annotated[
+        AfterSalesAgentService,
+        Depends(get_after_sales_agent_service),
+    ],
+) -> StreamingResponse:
+    async def event_stream():
+        yield _sse_event(
+            "accepted",
+            {
+                "session_id": session_id,
+                "status": "processing",
+            },
+        )
+        try:
+            turn = await agent_service.handle_message(
+                session_id=session_id,
+                user_id=current_user.id,
+                content=request.content,
+            )
+        except AppError as exc:
+            yield _sse_event(
+                "error",
+                {
+                    "code": exc.code,
+                    "message": exc.message,
+                },
+            )
+            return
+        yield _sse_event("completed", turn.model_dump(mode="json"))
+
+    return StreamingResponse(
+        event_stream(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "X-Accel-Buffering": "no",
+        },
+    )
+
+
+def _sse_event(event: str, payload: dict) -> str:
+    return f"event: {event}\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n"

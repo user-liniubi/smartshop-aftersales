@@ -1,12 +1,14 @@
 import json
 import logging
 import time
+from asyncio import sleep
 from typing import Any
 
 from openai import AsyncOpenAI, OpenAIError
 
 from backend.app.core.config import Settings
 from backend.app.core.exceptions import AppError
+from backend.app.services.observability import LLM_REQUESTS, observe_span
 
 SYSTEM_PROMPT = """你是 SmartShop 的单商家电商智能客服助手，负责售前商品咨询、
 订单与物流查询、售后政策咨询和故障排查。
@@ -49,7 +51,7 @@ confidence 必须是 0 到 1 之间的数字。
 "issue_description":"左耳没有声音","submit_requested":true},"confidence":0.91}"""
 TOOL_SYSTEM_PROMPT = """你是 SmartShop 的单商家电商客服 Agent。
 根据用户诉求决定是否调用只读订单工具。只能调用提供的工具。
-需要查询订单、判断退货或换货、用户提供订单号时，优先调用 get_my_order。
+需要查询订单、判断退货或换货、用户提供订单号时，优先调用 order_lookup。
 不要猜测订单号，不要请求或传递 user_id。"""
 AGENT_SYSTEM_PROMPT = """你是 SmartShop 单商家电商智能客服 Agent。
 订单号、订单状态和商品归属只能来自 <verified_order_facts>。
@@ -79,6 +81,7 @@ class DeepSeekClient:
 
     async def generate_answer(self, *, question: str, evidence: str) -> str:
         return await self._request_completion(
+            operation="generate_answer",
             system_prompt=SYSTEM_PROMPT,
             user_prompt=(f"<evidence>\n{evidence}\n</evidence>\n\n用户问题：{question}"),
             temperature=0.2,
@@ -93,6 +96,7 @@ class DeepSeekClient:
     ) -> str:
         known_slots = json_dumps(existing_slots)
         return await self._request_completion(
+            operation="extract_intent",
             system_prompt=INTENT_SYSTEM_PROMPT,
             user_prompt=(
                 f"<existing_slots>{known_slots}</existing_slots>\n"
@@ -116,41 +120,18 @@ class DeepSeekClient:
                 message="DeepSeek 服务尚未配置",
             )
 
-        client = AsyncOpenAI(
-            api_key=self.settings.deepseek_api_key.get_secret_value(),
-            base_url=self.settings.deepseek_base_url,
-            timeout=self.settings.deepseek_timeout_seconds,
-            max_retries=0,
-        )
-        started_at = time.perf_counter()
-        try:
-            response = await client.chat.completions.create(
-                model=self.settings.deepseek_model,
-                temperature=0,
-                max_tokens=400,
-                messages=[
+        response, _ = await self._create_completion(
+            request={
+                "temperature": 0,
+                "max_tokens": 400,
+                "messages": [
                     {"role": "system", "content": TOOL_SYSTEM_PROMPT},
                     {"role": "user", "content": message},
                 ],
-                tools=tools,
-                tool_choice="auto",
-            )
-        except OpenAIError:
-            logger.warning(
-                "DeepSeek tool planning failed after %.3fs",
-                time.perf_counter() - started_at,
-            )
-            raise AppError(
-                status_code=503,
-                code="model_unavailable",
-                message="AI 服务暂时不可用，请稍后重试",
-            ) from None
-        finally:
-            await client.close()
-
-        logger.info(
-            "DeepSeek tool planning completed duration=%.3fs",
-            time.perf_counter() - started_at,
+                "tools": tools,
+                "tool_choice": "auto",
+            },
+            operation="plan_tool_call",
         )
         tool_calls = response.choices[0].message.tool_calls
         if not tool_calls:
@@ -188,6 +169,7 @@ class DeepSeekClient:
         order_text = json_dumps(order_facts) if order_facts else "{}"
         eligibility_text = json_dumps(eligibility) if eligibility else "{}"
         return await self._request_completion(
+            operation="generate_agent_answer",
             system_prompt=AGENT_SYSTEM_PROMPT,
             user_prompt=(
                 f"<intent>{intent}</intent>\n"
@@ -211,6 +193,7 @@ class DeepSeekClient:
         rules: list[dict[str, Any]],
     ) -> str:
         return await self._request_completion(
+            operation="propose_compensation",
             system_prompt=REFUND_DECISION_SYSTEM_PROMPT,
             user_prompt=(
                 f"<issue>{issue_description}</issue>\n"
@@ -226,6 +209,7 @@ class DeepSeekClient:
     async def _request_completion(
         self,
         *,
+        operation: str,
         system_prompt: str,
         user_prompt: str,
         temperature: float,
@@ -239,45 +223,19 @@ class DeepSeekClient:
                 message="DeepSeek 服务尚未配置",
             )
 
-        client = AsyncOpenAI(
-            api_key=self.settings.deepseek_api_key.get_secret_value(),
-            base_url=self.settings.deepseek_base_url,
-            timeout=self.settings.deepseek_timeout_seconds,
-            max_retries=0,
-        )
-        started_at = time.perf_counter()
-        try:
-            request: dict[str, Any] = {
-                "model": self.settings.deepseek_model,
-                "temperature": temperature,
-                "max_tokens": max_tokens,
-                "messages": [
-                    {"role": "system", "content": system_prompt},
-                    {"role": "user", "content": user_prompt},
-                ],
-            }
-            if response_format is not None:
-                request["response_format"] = response_format
-            response = await client.chat.completions.create(
-                **request,
-            )
-        except OpenAIError:
-            logger.warning(
-                "DeepSeek request failed after %.3fs",
-                time.perf_counter() - started_at,
-            )
-            raise AppError(
-                status_code=503,
-                code="model_unavailable",
-                message="AI 服务暂时不可用，请稍后重试",
-            ) from None
-        finally:
-            await client.close()
-
-        logger.info(
-            "DeepSeek response completed model=%s duration=%.3fs",
-            self.settings.deepseek_model,
-            time.perf_counter() - started_at,
+        request: dict[str, Any] = {
+            "temperature": temperature,
+            "max_tokens": max_tokens,
+            "messages": [
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_prompt},
+            ],
+        }
+        if response_format is not None:
+            request["response_format"] = response_format
+        response, _ = await self._create_completion(
+            request=request,
+            operation=operation,
         )
         content = response.choices[0].message.content
         if not content or not content.strip():
@@ -287,6 +245,116 @@ class DeepSeekClient:
                 message="AI 服务未返回有效内容",
             )
         return content.strip()
+
+    async def _create_completion(
+        self,
+        *,
+        request: dict[str, Any],
+        operation: str,
+    ) -> tuple[Any, str]:
+        if self.settings.deepseek_api_key is None:
+            raise AppError(
+                status_code=503,
+                code="model_not_configured",
+                message="DeepSeek 服务尚未配置",
+            )
+
+        models = [self.settings.deepseek_model]
+        if (
+            self.settings.deepseek_fallback_model
+            and self.settings.deepseek_fallback_model != self.settings.deepseek_model
+        ):
+            models.append(self.settings.deepseek_fallback_model)
+
+        started_at = time.perf_counter()
+        last_error: OpenAIError | None = None
+        with observe_span(
+            name=f"llm.{operation}",
+            as_type="generation",
+            input=request["messages"][-1].get("content"),
+            metadata={
+                "operation": operation,
+                "primary_model": models[0],
+                "temperature": request.get("temperature"),
+            },
+        ) as span:
+            for model_index, model in enumerate(models):
+                for attempt in range(self.settings.deepseek_max_retries + 1):
+                    client = AsyncOpenAI(
+                        api_key=self.settings.deepseek_api_key.get_secret_value(),
+                        base_url=self.settings.deepseek_base_url,
+                        timeout=self.settings.deepseek_timeout_seconds,
+                        max_retries=0,
+                    )
+                    try:
+                        response = await client.chat.completions.create(
+                            model=model,
+                            **request,
+                        )
+                    except OpenAIError as exc:
+                        last_error = exc
+                        logger.warning(
+                            "DeepSeek request failed operation=%s model=%s attempt=%d",
+                            operation,
+                            model,
+                            attempt + 1,
+                        )
+                        if attempt < self.settings.deepseek_max_retries:
+                            await sleep(0.1 * (attempt + 1))
+                    else:
+                        usage = getattr(response, "usage", None)
+                        span.update(
+                            output=getattr(response.choices[0].message, "content", None),
+                            metadata={
+                                "operation": operation,
+                                "model": model,
+                                "fallback_used": model_index > 0,
+                                "attempt": attempt + 1,
+                                "prompt_tokens": getattr(usage, "prompt_tokens", 0),
+                                "completion_tokens": getattr(
+                                    usage,
+                                    "completion_tokens",
+                                    0,
+                                ),
+                                "latency_ms": round(
+                                    (time.perf_counter() - started_at) * 1000,
+                                    2,
+                                ),
+                            },
+                        )
+                        LLM_REQUESTS.labels(
+                            operation=operation,
+                            model=model,
+                            status="success",
+                        ).inc()
+                        logger.info(
+                            "DeepSeek response completed operation=%s model=%s duration=%.3fs",
+                            operation,
+                            model,
+                            time.perf_counter() - started_at,
+                        )
+                        return response, model
+                    finally:
+                        await client.close()
+
+            span.update(
+                level="ERROR",
+                status_message="model_unavailable",
+                metadata={
+                    "operation": operation,
+                    "fallback_used": len(models) > 1,
+                },
+            )
+        LLM_REQUESTS.labels(
+            operation=operation,
+            model=models[-1],
+            status="error",
+        ).inc()
+        raise AppError(
+            status_code=503,
+            code="model_unavailable",
+            message="AI 服务暂时不可用，请稍后重试",
+        ) from last_error
 
 
 def json_dumps(value: object) -> str:

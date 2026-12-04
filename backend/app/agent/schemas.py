@@ -1,5 +1,5 @@
 from enum import StrEnum
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -120,6 +120,20 @@ class SearchProductsArguments(BaseModel):
 
     query: str = Field(min_length=1, max_length=200)
     limit: int = Field(default=3, ge=1, le=5)
+
+
+class EvaluateEligibilityArguments(BaseModel):
+    """Backend-only arguments for deterministic after-sales evaluation."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    order_no: str = Field(
+        min_length=4,
+        max_length=32,
+        pattern=r"^[A-Za-z0-9_-]+$",
+    )
+    request_type: Literal["return", "exchange", "repair", "compensation", "warranty"]
+    issue_description: str = Field(min_length=2, max_length=1000)
 
 
 class ToolExecutionResult(BaseModel):

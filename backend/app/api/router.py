@@ -11,13 +11,16 @@ from backend.app.api.routes import (
     discounts_agent,
     health,
     knowledge,
+    metrics,
     orders,
     products,
     rag,
+    skills,
 )
 
 api_router = APIRouter()
 api_router.include_router(health.router)
+api_router.include_router(metrics.router)
 api_router.include_router(auth.router)
 api_router.include_router(orders.router)
 api_router.include_router(products.router)
@@ -30,3 +33,4 @@ api_router.include_router(after_sales_agent.router)
 api_router.include_router(knowledge.router)
 api_router.include_router(rag.router)
 api_router.include_router(agent.router)
+api_router.include_router(skills.router)
